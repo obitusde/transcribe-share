@@ -1067,7 +1067,8 @@ class MainActivity : Activity() {
                     else -> buildString {
                         append(
                             when {
-                                info.api >= 4 -> "aktuell ✔"
+                                info.api >= 6 -> "aktuell ✔"
+                                info.api >= 4 -> "funktioniert (Version ${info.api}). Für die kurze Zusammenfassung (Arbeit englisch, Privat deutsch) DirectUpload.gs aktualisieren."
                                 info.api == 3 -> "funktioniert (Version 3). Für den neuen Mail-Betreff mit Titel DirectUpload.gs und Code.gs aktualisieren."
                                 else -> "funktioniert (Version 2). Für Titel im Betreff und Löschen in Drive DirectUpload.gs und Code.gs aktualisieren."
                             }

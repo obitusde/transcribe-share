@@ -1,8 +1,21 @@
 /**
  * DirectUpload.gs - Schnittstelle fuer die Android-App "Aufnahme".
- * Version 5 (2026-11-06)
+ * Version 6 (2026-11-30)
  *
- * Neu in Version 5:
+ * Neu in Version 6:
+ *   - Nur noch EINE Zusammenfassung (spart Kosten): die von AssemblyAI wird
+ *     nicht mehr angefordert (applyAppOptions_ entfernt sie aus der Anfrage,
+ *     Code.gs bleibt unveraendert). Titel und Kurzfassung kommen aus einem
+ *     einzigen LLM-Aufruf.
+ *   - Kurzfassung statt Stichpunkt-Liste: 2-3 Zeilen, nur damit man sofort
+ *     erkennt, welches Gespraech es war. Das LLM sieht nur Anfang und Ende
+ *     des Transkripts.
+ *   - Die Sprache folgt der Mail-Auswahl der App: Arbeit = Englisch,
+ *     Privat (und keine Mail) = Deutsch. Gilt fuer Titel und Kurzfassung.
+ *   - Der Betreff hat immer einen Titel: LLM, sonst Kontext aus der App,
+ *     sonst die ersten Woerter des Transkripts.
+ *
+ * Version 5:
  *   - Die Executive Summary in Mail und .txt ist immer auf Englisch, egal in
  *     welcher Sprache gesprochen wurde. Sie entsteht im selben Aufruf wie der
  *     Titel aus dem ganzen Transkript (Themen, Entscheidungen, offene Punkte,
@@ -69,7 +82,7 @@ var DRIVE_RESUMABLE_INIT_URL =
 var ALLOWED_UPLOAD_ORIGINS = ['https://obitusde.github.io'];
 
 /** Die App fragt per "hello" danach und schaltet neue Funktionen erst ab 2 frei. */
-var APP_API_VERSION = 5;
+var APP_API_VERSION = 6;
 
 var APP_MAIL_CHOICES = ['work', 'private', 'none'];
 var APP_CONTEXT_MAX = 500;
@@ -83,19 +96,16 @@ var ARCHIVE_CLEANUP_HANDLER = 'cleanupArchive';
 /** Ein Lauf darf hoechstens so lange dauern (Apps-Script-Limit: 6 Min.). */
 var ARCHIVE_CLEANUP_MAX_MS = 4 * 60 * 1000;
 
-/** Titel und englische Executive Summary ueber das LLM Gateway von AssemblyAI. */
+/** Titel und Kurzfassung ueber das LLM Gateway von AssemblyAI. */
 var LLM_GATEWAY_URL = 'https://llm-gateway.assemblyai.com/v1/chat/completions';
 /** Der Reihe nach probiert; das erste brauchbare Ergebnis gilt. */
 var TITLE_MODELS = ['claude-haiku-4-5-20251001', 'gemini-2.5-flash-lite'];
 var TITLE_MAX = 60;
-var SUMMARY_MAX_BULLETS = 10;
-/**
- * So viel Transkript geht ans Modell (Zeichen). 300.000 Zeichen sind etwa
- * 5 Stunden Gespraech; nur noch laengere werden in der Mitte gekuerzt.
- */
-var LLM_TRANSCRIPT_HEAD = 260000;
-var LLM_TRANSCRIPT_TAIL = 40000;
-var LLM_MAX_TOKENS = 1200;
+var SUMMARY_MAX_CHARS = 400;
+/** Nur Anfang und Ende des Transkripts gehen ans Modell (Zeichen). */
+var LLM_TRANSCRIPT_HEAD = 20000;
+var LLM_TRANSCRIPT_TAIL = 8000;
+var LLM_MAX_TOKENS = 400;
 var WEEKDAYS_DE = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
 
 /**
@@ -323,6 +333,10 @@ function readAppOptions_(file) {
  */
 function applyAppOptions_(file, payload) {
   try {
+    // Keine zweite (kostenpflichtige) Zusammenfassung bei AssemblyAI.
+    var su = payload && payload.speech_understanding;
+    if (su && su.request && su.request.summarization) delete su.request.summarization;
+
     var opts = readAppOptions_(file);
     if (opts.context) {
       payload.prompt = (payload.prompt ? payload.prompt + ' ' : '') +
@@ -348,14 +362,15 @@ function deliverTranscript_(file, fileName, transcriptText, summaryInfo, confide
   var opts = readAppOptions_(file);
   var text = opts.context ? 'Kontext: ' + opts.context + '\n\n' + transcriptText : transcriptText;
 
-  // Titel (Sprache des Gespraechs) und Executive Summary (Englisch) fuer
-  // Betreff, Mail, .txt und App. Darf nie die Mail verhindern.
-  var extras = buildMailExtras_(transcriptText, summaryInfo, opts.context);
+  // Titel und Kurzfassung (Arbeit = Englisch, sonst Deutsch) fuer Betreff,
+  // Mail, .txt und App. Darf nie die Mail verhindern.
+  var lang = languageForMail_(opts.mail);
+  var extras = buildMailExtras_(transcriptText, opts.context, lang);
   var title = extras.title;
   var mailSummary = { text: extras.summary || null, headline: title || null };
 
   try {
-    saveTranscriptFile_(fileName, text, mailSummary, title);
+    saveTranscriptFile_(fileName, text, mailSummary, title, lang);
   } catch (err) {
     Logger.log('Transkript-Datei konnte nicht gespeichert werden: ' + err.message);
   }
@@ -414,13 +429,13 @@ function transcriptFolder_(create) {
   return create ? parent.createFolder(TRANSCRIPT_FOLDER_NAME) : null;
 }
 
-function saveTranscriptFile_(fileName, text, summaryInfo, title) {
+function saveTranscriptFile_(fileName, text, summaryInfo, title, lang) {
   var folder = transcriptFolder_(true);
   var name = transcriptFileName_(fileName);
   var parts = [];
   if (title) parts.push('Titel: ' + title, '');
   if (summaryInfo && summaryInfo.text) {
-    parts.push('Executive Summary:', summaryInfo.text, '', '---', '');
+    parts.push((lang === 'en' ? 'Summary:' : 'Zusammenfassung:'), summaryInfo.text, '', '---', '');
   }
   parts.push(text);
   var content = parts.join('\n');
@@ -453,60 +468,69 @@ function formatSubjectStamp_(stamp) {
   return WEEKDAYS_DE[weekday] + ' ' + m[3] + '.' + m[2] + '.' + m[1] + ' ' + m[4] + ':' + m[5];
 }
 
+/** Arbeit = Englisch, Privat und "keine Mail" = Deutsch. */
+function languageForMail_(mail) {
+  return mail === 'work' ? 'en' : 'de';
+}
+
 /**
- * Titel und Executive Summary aus der besten verfuegbaren Quelle. Wirft nie.
+ * Titel und Kurzfassung. Wirft nie.
  *
- *   title:   Sprachmodell, sonst erste Ueberschrift der AssemblyAI-
- *            Zusammenfassung, sonst der Kontext aus der App ("" = keiner).
- *   summary: englische Stichpunkte vom Sprachmodell, sonst die
- *            AssemblyAI-Zusammenfassung ("" = keine).
+ *   title:   Sprachmodell, sonst der Kontext aus der App, sonst die ersten
+ *            Woerter des Transkripts ("" nur bei leerem Transkript).
+ *   summary: 2-3 Zeilen vom Sprachmodell ("" = keine).
  */
-function buildMailExtras_(transcriptText, summaryInfo, context) {
+function buildMailExtras_(transcriptText, context, lang) {
   var fromLlm = { title: '', summary: '' };
   try {
-    fromLlm = askLlm_(transcriptText, summaryInfo, context);
+    fromLlm = askLlm_(transcriptText, context, lang);
   } catch (err) {
     Logger.log('Sprachmodell nicht verfuegbar: ' + err.message);
   }
   var title = fromLlm.title;
-  if (!title && summaryInfo && summaryInfo.headline) title = cleanTitle_(summaryInfo.headline);
   if (!title && context) title = cleanTitle_(context);
-  var summary = fromLlm.summary || (summaryInfo && summaryInfo.text) || '';
-  return { title: title, summary: summary };
+  if (!title) title = titleFromTranscript_(transcriptText);
+  return { title: title, summary: fromLlm.summary };
 }
 
-/** Nur der Titel (fuer Aufrufer, die keine Zusammenfassung brauchen). */
-function buildConversationTitle_(transcriptText, summaryInfo, context) {
-  return buildMailExtras_(transcriptText, summaryInfo, context).title;
+/** Notnagel: die ersten Woerter des Transkripts, ohne "Sprecher A:"-Marken. */
+function titleFromTranscript_(transcriptText) {
+  var t = String(transcriptText || '')
+    .replace(/^\s*(?:Sprecher|Speaker)\s+[A-Z0-9]+\s*:\s*/gm, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!t) return '';
+  return cleanTitle_(t.split(' ').slice(0, 8).join(' '));
 }
 
-function llmPrompt_(transcriptText, summaryInfo, context) {
+function llmPrompt_(transcriptText, context, lang) {
   var text = String(transcriptText || '');
   var excerpt = text.length > LLM_TRANSCRIPT_HEAD + LLM_TRANSCRIPT_TAIL
     ? text.slice(0, LLM_TRANSCRIPT_HEAD) + '\n[...]\n' + text.slice(-LLM_TRANSCRIPT_TAIL)
     : text;
+  var language = lang === 'en' ? 'ENGLISH' : 'GERMAN';
 
   var parts = [
-    'Below is the transcript of a recorded conversation. Reply with JSON only (no code fence, no other text):',
-    '{"title": "...", "summary": ["...", "..."]}',
-    'title: a very short title in the MAIN LANGUAGE OF THE CONVERSATION, 3 to 8 words, at most ' +
-      TITLE_MAX + ' characters, so the reader instantly recognizes which conversation it was. ' +
-      'Name the main topic and, if clear, the key people. No date, no quotes, no trailing period.',
-    'summary: an executive summary ALWAYS IN ENGLISH, regardless of the language spoken. ' +
-      '4 to 8 concise bullet points covering the key topics, decisions, open issues and action items ' +
-      '(with owner and due date if mentioned). One bullet per array item, without bullet characters.'
+    'Below is the beginning and end of the transcript of a recorded conversation. ' +
+      'Reply with JSON only (no code fence, no other text):',
+    '{"title": "...", "summary": "..."}',
+    'Write BOTH fields in ' + language + ', regardless of the language spoken.',
+    'title: a very short headline, 3 to 8 words, at most ' + TITLE_MAX + ' characters, so the reader ' +
+      'instantly recognizes which conversation it was. Name the main topic and, if clear, the key people. ' +
+      'No date, no quotes, no trailing period.',
+    'summary: 2 to 3 short sentences (at most 60 words) saying what the conversation was about. ' +
+      'Plain text, no bullet points.'
   ];
   if (context) parts.push('Note from the person who recorded it: ' + context);
-  if (summaryInfo && summaryInfo.text) parts.push('Automatic summary (may be in another language):\n' + summaryInfo.text);
   parts.push('Transcript:\n' + excerpt);
   return parts.join('\n\n');
 }
 
 /** Fragt das Sprachmodell; liefert { title, summary } (leere Strings, wenn nichts kam). */
-function askLlm_(transcriptText, summaryInfo, context) {
+function askLlm_(transcriptText, context, lang) {
   var empty = { title: '', summary: '' };
   if (!String(transcriptText || '').trim()) return empty;
-  var prompt = llmPrompt_(transcriptText, summaryInfo, context);
+  var prompt = llmPrompt_(transcriptText, context, lang);
   var key = getApiKey();
 
   for (var i = 0; i < TITLE_MODELS.length; i++) {
@@ -552,16 +576,18 @@ function parseLlmAnswer_(raw) {
   }
   if (!obj || typeof obj !== 'object') return empty;
 
-  var items = Array.isArray(obj.summary) ? obj.summary
-    : (typeof obj.summary === 'string' ? obj.summary.split('\n') : []);
-  var bullets = items
-    .map(function (b) { return String(b || '').replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').replace(/\s+/g, ' ').trim(); })
+  var items = Array.isArray(obj.summary) ? obj.summary : [typeof obj.summary === 'string' ? obj.summary : ''];
+  var summary = items
+    .map(function (b) { return String(b || '').replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').trim(); })
     .filter(Boolean)
-    .slice(0, SUMMARY_MAX_BULLETS);
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (summary.length > SUMMARY_MAX_CHARS) summary = summary.slice(0, SUMMARY_MAX_CHARS - 1).trim() + '…';
 
   return {
     title: cleanTitle_(typeof obj.title === 'string' ? obj.title : ''),
-    summary: bullets.map(function (b) { return '- ' + b; }).join('\n')
+    summary: summary
   };
 }
 
