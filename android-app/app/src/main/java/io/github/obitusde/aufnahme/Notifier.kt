@@ -72,7 +72,7 @@ object Notifier {
 
     fun finished(context: Context, r: Rec) {
         val title = if (r.phase == Rec.PHASE_DONE) "Transkript fertig" else "Transkription fehlgeschlagen"
-        val what = Store.label(r) + if (r.topic.isNotBlank()) " · " + r.topic else ""
+        val what = Store.label(r) + if (Store.heading(r).isNotBlank()) " · " + Store.heading(r) else ""
         post(context, 1000 + (r.name.hashCode() and 0xFFFF), result(context, title, what + "\n" + r.note))
     }
 

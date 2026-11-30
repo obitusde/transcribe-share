@@ -44,6 +44,13 @@ object Prefs {
         p(context).edit().putString("mail", value).apply()
     }
 
+    /** Titel, der schon waehrend der Aufnahme eingetragen wurde. */
+    fun pendingTitle(context: Context): String = p(context).getString("pendingTitle", null) ?: ""
+
+    fun setPendingTitle(context: Context, value: String) {
+        p(context).edit().putString("pendingTitle", value).commit()
+    }
+
     fun recentContexts(context: Context): List<String> {
         val raw = p(context).getString("recent", null) ?: return emptyList()
         return try {

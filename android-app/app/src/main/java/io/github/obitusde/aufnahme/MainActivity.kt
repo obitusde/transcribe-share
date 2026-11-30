@@ -84,6 +84,7 @@ class MainActivity : Activity() {
 
     // Eingaben im Entscheidungsbereich
     private var contextInput: EditText? = null
+    private var titleInput: EditText? = null
     private var mailGroup: RadioGroup? = null
     private val mailIds = mutableMapOf<String, Int>()
 
@@ -239,6 +240,7 @@ class MainActivity : Activity() {
             topBox.removeAllViews()
             playerRows.removeAll { it.inTop }
             contextInput = null
+            titleInput = null
             mailGroup = null
             timerView = null
             buildingTop = true
@@ -331,6 +333,15 @@ class MainActivity : Activity() {
             } else {
                 ui.button("❚❚  Pause", Ui.Kind.TONAL, big = true) { serviceAction(RecordingService.ACTION_PAUSE) }
             }
+            val titleField = styledField("Titel (optional)", Prefs.pendingTitle(this))
+            titleField.addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
+                override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: android.text.Editable?) {
+                    Prefs.setPendingTitle(this@MainActivity, s?.toString()?.trim() ?: "")
+                }
+            })
+            c.addView(titleField, ui.margins(ui.full(), b = 12))
             val stop = ui.button("■  Stopp", Ui.Kind.PRIMARY, big = true) { serviceAction(RecordingService.ACTION_STOP) }
             c.addView(ui.row(pause, stop), ui.full())
             c.addView(
@@ -349,6 +360,7 @@ class MainActivity : Activity() {
 
     private fun launchStart() {
         player.release()
+        Prefs.setPendingTitle(this, "")
         RecordingService.report("")
         launch(RecordingService.intent(this, RecordingService.ACTION_START))
     }
@@ -400,19 +412,13 @@ class MainActivity : Activity() {
             ui.margins(ui.full(), t = 2, b = 10)
         )
 
-        val input = EditText(this)
-        input.hint = "Kontext (optional), z. B. 1:1 mit Emmy"
-        input.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-        input.isSingleLine = true
-        input.imeOptions = EditorInfo.IME_ACTION_DONE
-        input.setTextColor(ui.text)
-        input.setHintTextColor(ui.sub)
-        input.textSize = 16f
-        input.background = ui.rounded(ui.field, 12, ui.line)
-        input.setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12))
-        input.setText(rec.context)
+        val titleField = styledField("Titel (optional), z. B. Budget-Runde mit Ralph", rec.userTitle)
+        titleInput = titleField
+        c.addView(titleField, ui.full())
+
+        val input = styledField("Kontext (optional), z. B. 1:1 mit Emmy", rec.context)
+        c.addView(input, ui.margins(ui.full(), t = 8))
         contextInput = input
-        c.addView(input, ui.full())
 
         val recent = Prefs.recentContexts(this)
         if (recent.isNotEmpty()) {
@@ -483,9 +489,29 @@ class MainActivity : Activity() {
             ui.margins(ui.full(), t = if (isLocal) 0 else 10)
         )
         val delete = ui.button("Löschen", Ui.Kind.DANGER) { confirmDelete(rec) }
-        val later = ui.button(if (isLocal) "Abbrechen" else "Später entscheiden", Ui.Kind.OUTLINE) { closeFocus(rec) }
+        val later = ui.button(if (isLocal) "Abbrechen" else "Später entscheiden", Ui.Kind.OUTLINE) { saveTitleAndClose(rec) }
         c.addView(ui.row(delete, later), ui.margins(ui.full(), t = 10))
         return c
+    }
+
+    private fun styledField(hint: String, value: String): EditText {
+        val input = EditText(this)
+        input.hint = hint
+        input.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        input.isSingleLine = true
+        input.imeOptions = EditorInfo.IME_ACTION_DONE
+        input.setTextColor(ui.text)
+        input.setHintTextColor(ui.sub)
+        input.textSize = 16f
+        input.background = ui.rounded(ui.field, 12, ui.line)
+        input.setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12))
+        input.setText(value)
+        return input
+    }
+
+    /** Titel aus dem Eingabefeld oben uebernehmen (falls es gerade angezeigt wird). */
+    private fun applyTitleInput(r: Rec) {
+        titleInput?.let { r.userTitle = it.text.toString().trim() }
     }
 
     private fun divider(): View {
@@ -506,6 +532,7 @@ class MainActivity : Activity() {
         val r = Store.get(this, rec.name)
         r.mode = Rec.MODE_TRANSCRIBE
         r.context = ctx
+        applyTitleInput(r)
         r.mail = mail
         r.phase = Rec.PHASE_NEW
         r.note = ""
@@ -521,9 +548,38 @@ class MainActivity : Activity() {
         val r = Store.get(this, rec.name)
         r.mode = Rec.MODE_LOCAL
         r.phase = Rec.PHASE_LOCAL
+        applyTitleInput(r)
         if (shared) r.shared = true
         Store.save(this, r)
         closeFocus(r)
+    }
+
+    private fun saveTitleAndClose(rec: Rec) {
+        val r = Store.get(this, rec.name)
+        applyTitleInput(r)
+        Store.save(this, r)
+        closeFocus(r)
+    }
+
+    /** Titel einer vorhandenen Aufnahme aendern (Tipp auf die Ueberschrift). */
+    private fun editTitle(r: Rec) {
+        val input = styledField("Titel", r.userTitle.ifBlank { r.topic })
+        val box = LinearLayout(this)
+        box.setPadding(ui.dp(22), ui.dp(8), ui.dp(22), 0)
+        box.addView(input, ui.full())
+        AlertDialog.Builder(this)
+            .setTitle("Titel")
+            .setView(box)
+            .setPositiveButton("Speichern") { _, _ ->
+                val fresh = Store.get(this, r.name)
+                fresh.userTitle = input.text.toString().trim()
+                Store.save(this, fresh)
+                listSignature = ""
+                topKey = ""
+                render()
+            }
+            .setNegativeButton("Abbrechen", null)
+            .show()
     }
 
     /** Entscheidungsbereich schliessen: oben wieder nur der Aufnahmeknopf. */
@@ -560,7 +616,7 @@ class MainActivity : Activity() {
             for (r in recs) {
                 append('|').append(r.name).append(r.phase).append(r.note).append(r.hasTxt).append(r.shared)
                 append(r.context).append(r.progress).append(Store.since(r)).append(r.durationMs)
-                append(r.title).append(r.topic).append(Store.hasAudio(this@MainActivity, r))
+                append(r.title).append(r.topic).append(r.userTitle).append(Store.hasAudio(this@MainActivity, r))
             }
         }
         if (sig == listSignature) return
@@ -609,11 +665,17 @@ class MainActivity : Activity() {
 
     /** Datum/Uhrzeit gross, darunter Titel (bei uebernommenen Dateien) und Dauer/Groesse. */
     private fun addIdentity(box: LinearLayout, r: Rec) {
-        if (r.topic.isNotBlank()) {
-            box.addView(ui.text(r.topic, 17f, ui.text, bold = true), ui.margins(ui.full(), t = 6))
+        val heading = Store.heading(r)
+        if (heading.isNotBlank()) {
+            val h = ui.text("$heading  ✎", 17f, ui.text, bold = true)
+            h.setOnClickListener { editTitle(r) }
+            box.addView(h, ui.margins(ui.full(), t = 6))
             box.addView(ui.text(Store.whenText(r), 14f, ui.text), ui.margins(ui.full(), t = 2))
         } else {
             box.addView(ui.text(Store.whenText(r), 16f, ui.text, bold = true), ui.margins(ui.full(), t = 6))
+            val add = ui.text("✎ Titel eintragen", 14f, ui.accent)
+            add.setOnClickListener { editTitle(r) }
+            box.addView(add, ui.margins(ui.full(), t = 2))
         }
         if (r.title.isNotBlank()) box.addView(ui.text(r.title, 14f, ui.text), ui.margins(ui.full(), t = 2))
         val size = if (Store.hasAudio(this, r)) Store.sizeLine(this, r) else Store.durationText(r.durationMs)
@@ -927,7 +989,7 @@ class MainActivity : Activity() {
         val sv = ScrollView(this)
         sv.addView(t)
         AlertDialog.Builder(this)
-            .setTitle(r.topic.ifBlank { Store.whenText(r) })
+            .setTitle(Store.heading(r).ifBlank { Store.whenText(r) })
             .setView(sv)
             .setPositiveButton("Teilen") { _, _ -> shareTxt(r) }
             .setNegativeButton("Schließen", null)
@@ -1067,8 +1129,8 @@ class MainActivity : Activity() {
                     else -> buildString {
                         append(
                             when {
-                                info.api >= 6 -> "aktuell ✔"
-                                info.api >= 4 -> "funktioniert (Version ${info.api}). Für die kurze Zusammenfassung (Arbeit englisch, Privat deutsch) DirectUpload.gs aktualisieren."
+                                info.api >= 7 -> "aktuell ✔"
+                                info.api >= 4 -> "funktioniert (Version ${info.api}). Für eigenen Titel und kurze Zusammenfassung DirectUpload.gs aktualisieren."
                                 info.api == 3 -> "funktioniert (Version 3). Für den neuen Mail-Betreff mit Titel DirectUpload.gs und Code.gs aktualisieren."
                                 else -> "funktioniert (Version 2). Für Titel im Betreff und Löschen in Drive DirectUpload.gs und Code.gs aktualisieren."
                             }

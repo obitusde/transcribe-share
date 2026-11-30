@@ -1,8 +1,14 @@
 /**
  * DirectUpload.gs - Schnittstelle fuer die Android-App "Aufnahme".
- * Version 6 (2026-11-30)
+ * Version 7 (2026-11-30)
  *
- * Neu in Version 6:
+ * Neu in Version 7:
+ *   - Eigener Titel aus der App. Er steht im Betreff und in der TXT und
+ *     ersetzt den Titel vom Sprachmodell (die Kurzfassung gibt es weiter, und
+ *     der Titel geht als Hinweis ans Modell). Er reist wie der Kontext in der
+ *     Drive-Beschreibung mit (Zeile "#title ...").
+ *
+ * Version 6 (2026-11-30):
  *   - Nur noch EINE Zusammenfassung (spart Kosten): die von AssemblyAI wird
  *     nicht mehr angefordert (applyAppOptions_ entfernt sie aus der Anfrage,
  *     Code.gs bleibt unveraendert). Titel und Kurzfassung kommen aus einem
@@ -82,10 +88,11 @@ var DRIVE_RESUMABLE_INIT_URL =
 var ALLOWED_UPLOAD_ORIGINS = ['https://obitusde.github.io'];
 
 /** Die App fragt per "hello" danach und schaltet neue Funktionen erst ab 2 frei. */
-var APP_API_VERSION = 6;
+var APP_API_VERSION = 7;
 
 var APP_MAIL_CHOICES = ['work', 'private', 'none'];
 var APP_CONTEXT_MAX = 500;
+var APP_TITLE_MAX = 100;
 var APP_MARKER_RE = /(?:^|\n)#app mail=(work|private|none)\s*$/;
 var TRANSCRIPT_FOLDER_NAME = 'Transkripte';
 var USAGE_TZ = 'Europe/Zurich';
@@ -189,7 +196,7 @@ function initUpload_(data) {
     mimeType: mimeType,
     parents: [folders.next().getId()]
   };
-  var description = buildAppDescription_(data.context, data.mail);
+  var description = buildAppDescription_(data.context, data.mail, data.title);
   if (description) metadata.description = description;
 
   var headers = {
@@ -300,13 +307,17 @@ function transcriptAction_(data) {
 
 // --- Kontext und Mail-Auswahl -------------------------------------------
 
-function buildAppDescription_(context, mail) {
+function buildAppDescription_(context, mail, title) {
   var hasMail = APP_MAIL_CHOICES.indexOf(mail) !== -1;
   var ctx = typeof context === 'string'
     ? context.replace(/\s+/g, ' ').trim().slice(0, APP_CONTEXT_MAX)
     : '';
-  if (!hasMail && !ctx) return '';
-  return (ctx ? ctx + '\n' : '') + '#app mail=' + (hasMail ? mail : 'work');
+  var ttl = typeof title === 'string'
+    ? title.replace(/\s+/g, ' ').trim().slice(0, APP_TITLE_MAX)
+    : '';
+  if (!hasMail && !ctx && !ttl) return '';
+  return (ctx ? ctx + '\n' : '') + (ttl ? '#title ' + ttl + '\n' : '') +
+    '#app mail=' + (hasMail ? mail : 'work');
 }
 
 /**
@@ -322,8 +333,15 @@ function readAppOptions_(file) {
     description = '';
   }
   var match = description.match(APP_MARKER_RE);
-  if (!match) return { context: '', mail: null };
-  return { context: description.slice(0, match.index).trim(), mail: match[1] };
+  if (!match) return { context: '', mail: null, title: '' };
+  var head = description.slice(0, match.index);
+  var title = '';
+  var tm = head.match(/(?:^|\n)#title ([^\n]*)/);
+  if (tm) {
+    title = tm[1].trim();
+    head = head.slice(0, tm.index) + head.slice(tm.index + tm[0].length);
+  }
+  return { context: head.trim(), mail: match[1], title: title };
 }
 
 /**
@@ -365,7 +383,7 @@ function deliverTranscript_(file, fileName, transcriptText, summaryInfo, confide
   // Titel und Kurzfassung (Arbeit = Englisch, sonst Deutsch) fuer Betreff,
   // Mail, .txt und App. Darf nie die Mail verhindern.
   var lang = languageForMail_(opts.mail);
-  var extras = buildMailExtras_(transcriptText, opts.context, lang);
+  var extras = buildMailExtras_(transcriptText, opts.context, lang, opts.title);
   var title = extras.title;
   var mailSummary = { text: extras.summary || null, headline: title || null };
 
@@ -476,18 +494,18 @@ function languageForMail_(mail) {
 /**
  * Titel und Kurzfassung. Wirft nie.
  *
- *   title:   Sprachmodell, sonst der Kontext aus der App, sonst die ersten
+ *   title:   eigener Titel aus der App, sonst Sprachmodell, sonst der Kontext aus der App, sonst die ersten
  *            Woerter des Transkripts ("" nur bei leerem Transkript).
  *   summary: 2-3 Zeilen vom Sprachmodell ("" = keine).
  */
-function buildMailExtras_(transcriptText, context, lang) {
+function buildMailExtras_(transcriptText, context, lang, userTitle) {
   var fromLlm = { title: '', summary: '' };
   try {
-    fromLlm = askLlm_(transcriptText, context, lang);
+    fromLlm = askLlm_(transcriptText, context, lang, userTitle);
   } catch (err) {
     Logger.log('Sprachmodell nicht verfuegbar: ' + err.message);
   }
-  var title = fromLlm.title;
+  var title = userTitle ? String(userTitle).replace(/\s+/g, ' ').trim() : fromLlm.title;
   if (!title && context) title = cleanTitle_(context);
   if (!title) title = titleFromTranscript_(transcriptText);
   return { title: title, summary: fromLlm.summary };
@@ -503,7 +521,7 @@ function titleFromTranscript_(transcriptText) {
   return cleanTitle_(t.split(' ').slice(0, 8).join(' '));
 }
 
-function llmPrompt_(transcriptText, context, lang) {
+function llmPrompt_(transcriptText, context, lang, userTitle) {
   var text = String(transcriptText || '');
   var excerpt = text.length > LLM_TRANSCRIPT_HEAD + LLM_TRANSCRIPT_TAIL
     ? text.slice(0, LLM_TRANSCRIPT_HEAD) + '\n[...]\n' + text.slice(-LLM_TRANSCRIPT_TAIL)
@@ -521,16 +539,17 @@ function llmPrompt_(transcriptText, context, lang) {
     'summary: 2 to 3 short sentences (at most 60 words) saying what the conversation was about. ' +
       'Plain text, no bullet points.'
   ];
+  if (userTitle) parts.push('Title given by the person who recorded it: ' + userTitle);
   if (context) parts.push('Note from the person who recorded it: ' + context);
   parts.push('Transcript:\n' + excerpt);
   return parts.join('\n\n');
 }
 
 /** Fragt das Sprachmodell; liefert { title, summary } (leere Strings, wenn nichts kam). */
-function askLlm_(transcriptText, context, lang) {
+function askLlm_(transcriptText, context, lang, userTitle) {
   var empty = { title: '', summary: '' };
   if (!String(transcriptText || '').trim()) return empty;
-  var prompt = llmPrompt_(transcriptText, context, lang);
+  var prompt = llmPrompt_(transcriptText, context, lang, userTitle);
   var key = getApiKey();
 
   for (var i = 0; i < TITLE_MODELS.length; i++) {

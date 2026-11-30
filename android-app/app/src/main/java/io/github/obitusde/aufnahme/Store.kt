@@ -38,6 +38,8 @@ class Rec(val name: String) {
     var shared = false
     /** Kurzer Titel aus dem Inhalt (erste Zeile "Titel: ..." im Transkript). */
     var topic = ""
+    /** Eigener Titel, in der App eingetragen; geht auch ins Script (Betreff). */
+    var userTitle = ""
 
     fun toJson(): String = JSONObject()
         .put("mode", mode)
@@ -58,6 +60,7 @@ class Rec(val name: String) {
         .put("audioDeleted", audioDeleted)
         .put("shared", shared)
         .put("topic", topic)
+        .put("userTitle", userTitle)
         .toString()
 
     companion object {
@@ -100,6 +103,7 @@ class Rec(val name: String) {
                     audioDeleted = o.optBoolean("audioDeleted", false)
                     shared = o.optBoolean("shared", false)
                     topic = o.optString("topic", "")
+                    userTitle = o.optString("userTitle", "")
                 }
             } catch (e: JSONException) {
                 null
@@ -355,6 +359,9 @@ object Store {
 
     /** Titel fuer uebernommene Dateien, sonst Datum und Uhrzeit. */
     fun label(r: Rec): String = r.title.ifBlank { shortWhen(r) }
+
+    /** Ueberschrift der Aufnahme: eigener Titel, sonst der vom Script. */
+    fun heading(r: Rec): String = r.userTitle.ifBlank { r.topic }
 
     /** Titel aus der ersten Zeile "Titel: ..." des Transkripts (vom Script), sonst "". */
     fun topicFrom(text: String): String =

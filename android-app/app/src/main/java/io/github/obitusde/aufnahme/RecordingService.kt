@@ -262,7 +262,9 @@ class RecordingService : Service() {
                 rec.phase = Rec.PHASE_OPEN
                 rec.durationMs = duration
                 rec.sizeBytes = file.length()
+                rec.userTitle = Prefs.pendingTitle(this)
                 Store.save(this, rec)
+                Prefs.setPendingTitle(this, "")
                 Prefs.setFocus(this, rec.name)
                 report("")
                 if (!MainActivity.visible) Notifier.decide(this, rec)
@@ -340,7 +342,7 @@ class RecordingService : Service() {
                 progressPct = 0
                 main.post { notifyRunning() }
                 try {
-                    val res = Uploader.upload(f, rec.context, rec.mail, secret) { done, total ->
+                    val res = Uploader.upload(f, rec.context, rec.userTitle, rec.mail, secret) { done, total ->
                         val pct = (done * 100 / total).toInt()
                         rec.note = "Wird hochgeladen ($pct %)"
                         rec.progress = pct

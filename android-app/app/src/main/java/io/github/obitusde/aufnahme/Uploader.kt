@@ -69,6 +69,7 @@ object Uploader {
     fun upload(
         file: File,
         context: String,
+        title: String,
         mail: String,
         secret: String,
         onProgress: (Long, Long) -> Unit
@@ -85,6 +86,7 @@ object Uploader {
             .put("secret", secret)
             .put("mail", mail)
         if (context.isNotBlank()) initPayload.put("context", context)
+        if (title.isNotBlank()) initPayload.put("title", title)
 
         val init = retrying(3) { postJson(initPayload) }
         checkAuth(init)
